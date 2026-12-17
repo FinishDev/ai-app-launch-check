@@ -1,0 +1,11 @@
+{
+  "name": "ai-app-launch-check",
+  "private": true,
+  "description": "Build the launch readiness report PDFs. The demo apps live in before/ and after/.",
+  "scripts": {
+    "report:pdf": "node report/tools/build-pdf.mjs"
+  },
+  "devDependencies": {
+    "marked": "^15.0.0"
+  }
+}
