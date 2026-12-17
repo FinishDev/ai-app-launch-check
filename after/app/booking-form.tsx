@@ -20,14 +20,24 @@ export default function BookingForm(props: { classes: ClassItem[]; timeSlots: st
 
   async function submit() {
     setSending(true);
-    const res = await fetch("/api/reservations", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ classId, date, time, people, name, phone }),
-    });
-    const body = await res.json().catch(() => ({}));
-    setMessage(res.ok ? `예약 완료! 결제 금액 ${body.totalPrice.toLocaleString()}원` : (body.errors ?? [body.error]).join(" "));
-    setSending(false);
+    try {
+      const res = await fetch("/api/reservations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ classId, date, time, people, name, phone }),
+      });
+      const body = await res.json().catch(() => ({}));
+      setMessage(
+        res.ok
+          ? `예약 완료! 결제 금액 ${Number(body.totalPrice).toLocaleString()}원`
+          : (body.errors ?? [body.error ?? "예약하지 못했어요."]).join(" "),
+      );
+    } catch {
+      // 요청이 서버에 닿았는지 알 수 없으므로 다시 누르기 전에 확인을 권한다 (같은 번호 3건 제한이 중복을 막는다)
+      setMessage("인터넷 연결이 끊겼어요. 예약이 됐는지 확인한 뒤 다시 시도해 주세요.");
+    } finally {
+      setSending(false);
+    }
   }
 
   return (

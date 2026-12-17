@@ -1,5 +1,10 @@
--- 출시 전 진단(F-03, F-07, F-08, F-10)에 따른 수정
+-- 출시 전 진단(F-03, F-06, F-07, F-08, F-10, F-11)에 따른 수정
 -- 실행 전: 기존 예약의 date/time 이 'YYYY-MM-DD' / 'HH:MM' 형식인지, 전화번호가 숫자만인지 먼저 정리한다.
+
+-- 0) RLS 먼저 (F-03): 아래 데이터 정리·타입 변경이 실패해 중간에 멈춰도 공개 키로는 접근할 수 없게 맨 앞에서 켠다.
+--    정책이 아직 없으므로 이 시점부터 공개 키로는 아무것도 못 한다. 공개 정책은 맨 끝에서 하나만 연다.
+alter table classes enable row level security;
+alter table reservations enable row level security;
 
 -- 1) 타입·필수값·범위 (F-08: DB가 마지막 방어선)
 alter table classes
@@ -33,7 +38,7 @@ alter table reservations
 -- 2) 조회 성능 (F-10): 정원 계산, 번호별 접수 제한, 관리자 목록
 create index reservations_slot_idx on reservations (class_id, date, time) where status = 'confirmed';
 create index reservations_phone_created_idx on reservations (phone, created_at);
-create index reservations_date_idx on reservations (date desc);
+create index reservations_date_idx on reservations (date desc, time desc, id desc);
 
 -- 3) 정원 초과 방지 (F-07): 같은 클래스의 예약은 한 번에 하나씩 확인한다
 create or replace function check_capacity() returns trigger
@@ -71,17 +76,55 @@ create trigger reservations_check_capacity
   before insert or update of class_id, date, time, people, status on reservations
   for each row execute function check_capacity();
 
--- 4) 관리자 목록 (F-04, F-05): Supabase Auth 사용자 중 여기 있는 사람만 관리자
+-- 4) 예약 접수를 DB 함수 하나로 (F-06, F-11): 번호별 제한 확인, 클래스 확인, 금액 계산, 저장을 한 트랜잭션에서 한다.
+--    API가 건수를 따로 세고 따로 저장하면, 동시에 들어온 요청이 둘 다 "아직 2건"을 보고 통과한다.
+create or replace function create_reservation(
+  p_class_id bigint, p_date date, p_time time, p_people int, p_name text, p_phone text
+) returns table (reservation_id bigint, total_price int)
+language plpgsql
+set search_path = public
+as $$
+#variable_conflict use_column
+declare
+  v_price int;
+  v_recent int;
+begin
+  -- 같은 번호의 접수는 한 번에 하나씩 처리한다 (트랜잭션이 끝나면 잠금이 자동으로 풀린다)
+  perform pg_advisory_xact_lock(hashtextextended('reservation-phone:' || p_phone, 0));
+
+  select count(*) into v_recent
+  from reservations r
+  where r.phone = p_phone
+    and r.created_at > now() - interval '24 hours';
+  if v_recent >= 3 then
+    raise exception 'PHONE_LIMIT';
+  end if;
+
+  -- 클래스 행을 잠근 뒤 활성 여부와 단가를 읽는다. 그 사이에 비활성화·가격 변경이 끼어들지 못한다.
+  select c.price into v_price from classes c where c.id = p_class_id and c.active for update;
+  if not found then
+    raise exception 'CLASS_NOT_FOUND';
+  end if;
+
+  -- 정원은 위 트리거가 같은 트랜잭션 안에서 확인한다
+  return query
+    insert into reservations (class_id, date, time, people, name, phone, total_price)
+    values (p_class_id, p_date, p_time, p_people, p_name, p_phone, v_price * p_people)
+    returning reservations.id, reservations.total_price;
+end;
+$$;
+
+revoke execute on function create_reservation(bigint, date, time, int, text, text) from public, anon, authenticated;
+grant execute on function create_reservation(bigint, date, time, int, text, text) to service_role;
+
+-- 5) 관리자 목록 (F-04, F-05): Supabase Auth 사용자 중 여기 있는 사람만 관리자
 create table admins (
   user_id uuid primary key references auth.users (id) on delete cascade,
   created_at timestamptz not null default now()
 );
-
--- 5) RLS (F-03): 공개 키로는 활성 클래스 목록만 읽을 수 있다
-alter table classes enable row level security;
-alter table reservations enable row level security;
 alter table admins enable row level security;
 
+-- 6) 공개 정책 (F-03): 공개 키로는 활성 클래스 목록만 읽을 수 있다
 create policy "공개: 활성 클래스 조회" on classes
   for select to anon, authenticated
   using (active);

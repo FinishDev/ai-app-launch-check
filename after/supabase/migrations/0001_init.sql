@@ -19,9 +19,11 @@ create table reservations (
   created_at timestamptz default now()
 );
 
--- RLS 켜니까 예약이 안 들어가서 일단 끔
-alter table classes disable row level security;
-alter table reservations disable row level security;
+-- (수정) 원래 이 자리에서 RLS를 껐다("RLS 켜니까 예약이 안 들어가서 일단 끔").
+-- 새로 설치할 때는 RLS가 꺼진 구간이 없도록 테이블을 만들자마자 켠다. 정책이 없으므로 공개 키로는 아무것도 못 한다.
+-- 이미 0001을 원래대로 실행한 앱은 0002가 맨 앞에서 RLS를 켠다.
+alter table classes enable row level security;
+alter table reservations enable row level security;
 
 insert into classes (name, price, capacity) values
   ('도자기 원데이 클래스', 45000, 6),

@@ -19,7 +19,9 @@
 
 ### Do not launch yet: fix the 3 critical issues first
 
-Bookings work and the admin page opens. But **right now anyone who knows the URL can download every customer's name and phone number, delete bookings, and modify the entire database.** It is not one mistake but three stacked together: the admin database key is shipped to the browser (F-01), the same key is committed to the repository (F-02), and database access rules (RLS) are turned off (F-03).
+Booking and the admin page look finished. But the code and the build output show that **once deployed, anyone visiting the site could download every customer's name and phone number, delete bookings, and change booking and class data.** It is not one mistake but three stacked together: the admin database key is shipped to the browser (F-01), the same key is committed to the repository (F-02), and database access rules (RLS) are turned off (F-03).
+
+> The URL and keys in this sample are fake, so no live service was contacted. Items marked **Build** below were confirmed in the build output; items marked **Code** describe the cause found in code and the expected result. In a real review these are reproduced against the client's project.
 
 | Severity | Count | Meaning |
 |---|---|---|
@@ -39,13 +41,13 @@ Bookings work and the admin page opens. But **right now anyone who knows the URL
 
 ## 2. Findings
 
-How confirmed: **Build** = verified by inspecting the production build output / **Code** = found by reading code and SQL, with reproduction steps written down
+How confirmed: **Build** = verified by inspecting the production build output / **Code** = cause located in code and SQL, with the expected result (runnable commands are given for F-03 and F-05)
 
 | ID | Severity | Finding | Location | How | What it means for users and the owner |
 |---|---|---|---|---|---|
-| F-01 | 🔴 Critical | Admin DB key (service role) exposed to the browser | `lib/supabase.ts`, `.env` | Build | Anyone can read, change or delete the whole DB |
+| F-01 | 🔴 Critical | Admin DB key (service role) exposed to the browser | `lib/supabase.ts`, `.env` | Build | Anyone can read, change or delete the booking and class tables |
 | F-02 | 🔴 Critical | `.env` with keys committed to the repo | `.env`, `.gitignore` | Code | Anyone with repo access gets the key; deleting the file doesn't remove history |
-| F-03 | 🔴 Critical | Row Level Security (RLS) disabled | `supabase/migrations/0001_init.sql` | Code | The public anon key alone can list every customer's name and phone |
+| F-03 | 🔴 Critical | Row Level Security (RLS) disabled | `supabase/migrations/0001_init.sql` | Code | The public anon key alone can list every customer's name and phone (with Supabase's default grants) |
 | F-04 | 🟠 High | Admin password hard-coded in client code | `app/admin/page.tsx` | Build | Password (`admin1234`) visible in browser dev tools |
 | F-05 | 🟠 High | Booking list/delete API has no auth check | `app/api/reservations/**` | Code | Anyone with the URL can download or delete bookings |
 | F-06 | 🟠 High | Price is calculated by the browser | `app/page.tsx` | Code | Bookings can be saved at ₩0 |
@@ -61,9 +63,9 @@ How confirmed: **Build** = verified by inspecting the production build output / 
 
 ### F-01 🔴 Admin DB key (service role) exposed to the browser
 
-**Problem.** `lib/supabase.ts` creates the Supabase client with `NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY`, and the booking page (`"use client"`) imports it. Next.js **inlines every `NEXT_PUBLIC_` variable into the JS sent to browsers.** The service role key bypasses every permission check, including RLS.
+**Problem.** `lib/supabase.ts` creates the Supabase client with `NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY`, and the booking page (`"use client"`) imports it. At build time Next.js **inlines `NEXT_PUBLIC_` variables referenced by client code into the JS sent to browsers.** This app references the variable directly in client code, and the value did end up in the build output (evidence below). The service role key bypasses RLS and works with whatever table privileges Supabase grants that role by default; it is meant for servers only.
 
-The code comment says the key was switched because "inserts kept failing with the anon key". The real cause was the RLS setup (F-03); instead of fixing the rules, the app bypassed them with an all-powerful key. This is the most common pattern in AI-built apps.
+The code comment says the key was switched because "inserts kept failing with the anon key". From the code, the cause appears to be the RLS setup (F-03); instead of fixing the rules, the app bypassed them with a key that skips RLS. This is a pattern often seen in AI-built apps.
 
 **Evidence.** After `npm run build`, the browser bundle contains:
 
@@ -90,9 +92,9 @@ The code comment says the key was switched because "inserts kept failing with th
 
 ### F-03 🔴 Row Level Security (RLS) disabled
 
-**Problem.** `0001_init.sql` runs `disable row level security` ("RLS blocked inserts, so turned it off for now"). In Supabase the browser talks to the DB directly, so **with RLS off the public anon key can read and write entire tables.** The anon key is public by design.
+**Problem.** `0001_init.sql` runs `disable row level security` ("RLS blocked inserts, so turned it off for now"). In Supabase the browser talks to the DB directly, and new tables grant read/write to the `anon` role by default. So **with RLS off the public anon key can read and write entire tables.** The anon key is public by design. (A project that revoked those grants may behave differently, which is why a real review runs the command below.)
 
-**Reproduce**
+**Reproduce** (on a real project, with the table exposed through the REST API and the default `anon` grants)
 
 ```bash
 curl "https://<project>.supabase.co/rest/v1/reservations?select=name,phone" \
@@ -136,7 +138,7 @@ curl "https://<project>.supabase.co/rest/v1/reservations?select=name,phone" \
 |---|---|---|---|
 | Keys | No secret keys in the browser bundle | ❌ | F-01 |
 | Keys | No `.env` in the repo, only `.env.example` | ❌ | F-02 |
-| Keys | Any key that was ever exposed has been rotated | ❌ | F-01, F-02 |
+| Keys | Any key that was ever exposed has been rotated | ⚠️ (check in dashboard) | F-01, F-02 |
 | Access | RLS enabled on every table | ❌ | F-03 |
 | Access | Public policies only on data meant to be public | ❌ | F-03 |
 | Auth | Admin check happens on the server | ❌ | F-04 |
@@ -149,7 +151,7 @@ curl "https://<project>.supabase.co/rest/v1/reservations?select=name,phone" \
 | Spend cap | Supabase spend cap is on | ⚠️ | — |
 | Spend cap | Hosting (e.g. Vercel) usage alerts or limits are set | ⚠️ | F-10, F-11 |
 | Backups | You know your plan's backup coverage and keep separate dumps | ⚠️ | — |
-| Monitoring | Server errors trigger an alert | ❌ | F-09 |
+| Monitoring | Server errors trigger an alert | ⚠️ (no alerting in code; check hosting settings) | F-09 |
 | Ops | Free-plan auto-pause rules for inactive projects are understood | ⚠️ | — |
 
 ---
@@ -168,14 +170,16 @@ Critical first, then High; related items are fixed together.
 
 This report (Basic package) does not include fixes. You can fix things yourself or order fixes next.
 
-- **Standard package**: deployment + DB structure review + 3 bug fixes + key exposure check → covers step 1
-- **Premium package**: full pre-launch review + 5 bug fixes + 7 days of stabilization support → covers steps 1–4
+In the packages, "N bug fixes" means **N finding IDs (F-xx) from this report**. Which ones come first is agreed by severity.
+
+- **Standard package**: deployment + DB structure review + key exposure check + 3 findings fixed → for this app, F-01, F-02, F-03 (F-09 and the rest quoted separately)
+- **Premium package**: full pre-launch review + 5 findings fixed + guidance on the section 6 ops settings + 7 days of stabilization support → for this app, the 3 critical + 2 high findings. With 11 findings like here, the rest are quoted separately
 
 ---
 
 ## 8. Method and limits
 
-- **Done**: read all code and SQL, inspected the production build output shipped to browsers, wrote reproduction steps for each risk.
+- **Done**: read all code and SQL, inspected the production build output shipped to browsers, located the cause and expected result of each risk (runnable commands for F-03 and F-05).
 - **Not done**: attacks or load tests against a live service, design/UX review, legal advice. Confirm legal duties on personal data with a professional.
 - **Dashboard settings** (spend caps, backups, auth settings in Supabase/Vercel) are not in the code and are checked from client screenshots. I never ask for your passwords or keys.
 - This report reflects the code as of the review date.
@@ -185,19 +189,40 @@ This report (Basic package) does not include fixes. You can fix things yourself 
 ## Appendix. After the fix (`after/` in the demo repo)
 
 The Basic package does not include fixes, but this sample ships a fixed version in `after/`.
+Verification is labelled by kind. **Build**: production build output inspected / **DB test**: the migration SQL applied to real PostgreSQL (PGlite, an in-memory local database) and checked / **Unit test**: tests of the validation functions / **Code review**: read only.
 
 | ID | Where it was fixed | How verified | Result |
 |---|---|---|---|
-| F-01 | `lib/supabase/server.ts` (server-only), `lib/supabase/browser.ts` (anon key only) | Searched `.next/static` after build for keys and the password | Not found |
+| F-01 | `lib/supabase/server.ts` (server-only), `lib/supabase/browser.ts` (anon key only) | Build: built with unique fake keys, then searched `.next/static` for **those exact values** | Service role value absent; anon value present (expected) |
 | F-02 | `.gitignore`, `.env.example` | File list | No `.env` |
-| F-03 | `supabase/migrations/0002_launch_fixes.sql` part 5 | SQL review | RLS on all tables; one public policy (read active classes) |
-| F-04 | `lib/auth.ts`, `app/admin/page.tsx`, `app/login/page.tsx` | Code review | Server checks Auth user + `admins` |
-| F-05 | `app/api/reservations/[id]/route.ts` | Code review | Auth check, then status change; list endpoint removed |
-| F-06 | `app/api/reservations/route.ts`, `lib/validation.ts` | Automated tests | Client price ignored |
-| F-07 | `0002_launch_fixes.sql` part 3, `check_capacity` trigger | SQL review | Locks class row, then checks capacity |
-| F-08 | `lib/validation.ts`, `0002_launch_fixes.sql` part 1 | 9 automated tests | All pass |
-| F-09 | `app/api/**` | Code review | Generic responses; raw errors logged on server |
-| F-10 | `app/admin/page.tsx`, `0002_launch_fixes.sql` part 2 | Code review | 50 per page, 3 indexes |
-| F-11 | `app/api/reservations/route.ts` | Code review | 3 per phone per 24 h (bot check left as a recommendation) |
+| F-03 | `0001_init.sql` (RLS on right after the tables are created), `0002_launch_fixes.sql` parts 0 and 6 | 2 DB tests | RLS on all three tables both for a fresh install and when 0002 runs on top of the original 0001. One public policy (read active classes) |
+| F-04 | `lib/auth.ts`, `app/admin/page.tsx`, `app/login/page.tsx`, logout button | Code review | Server checks Auth user + `admins`; a failed lookup counts as "not admin" and is logged |
+| F-05 | `app/api/reservations/[id]/route.ts` | Code review | Auth check, then status change; 404 when no row changed; list endpoint removed |
+| F-06 | DB function `create_reservation` | DB test + unit test | The DB computes unit price × people while holding a lock on the class row. A client-sent price is dropped from the input |
+| F-07 | `0002_launch_fixes.sql` part 3, `check_capacity` trigger | DB test | Over-capacity rejected; cancelled seats open again |
+| F-08 | `lib/validation.ts`, `0002_launch_fixes.sql` part 1 | Unit test + DB test | Strict types ("2", true, arrays rejected), impossible dates (e.g. 2027-02-30) rejected, today's past slots rejected. The DB rejects the same values |
+| F-09 | `app/api/**`, `app/page.tsx`, `app/admin/page.tsx` | Code review | Generic responses, raw errors in server logs. A failed query is not shown as an empty list |
+| F-10 | `app/admin/page.tsx`, `0002_launch_fixes.sql` part 2 | Code review + unit test (page number) | 50 per page, stable order by date, time, id; 3 indexes |
+| F-11 | DB function `create_reservation` | DB test | 3 per phone per 24 h; requests for the same phone are serialized with a lock (bot check left as a recommendation) |
 
-In `after/`: `npm test` (9 passing), `npx tsc --noEmit` (0 errors) and `npx next build` (success) were verified. Applying the migrations to a real Supabase project was not done in this demo.
+In `after/`: `npm test` (13 unit tests + 8 DB tests, 21 passing), `npx tsc --noEmit` (0 errors) and `npx next build` (success) were verified.
+
+**Not verified**
+- Applying the migrations to a real Supabase project. The DB tests run on PostgreSQL with minimal stand-ins for Supabase-specific parts (`auth.users`, roles such as `anon`).
+- Two truly simultaneous requests. The local database has a single connection, so concurrency was not reproduced. It is guaranteed by locks (`pg_advisory_xact_lock`, `select … for update`); the tests only confirm that SQL runs.
+- API requests/responses and the admin screens. Checked by code review only.
+
+### Cross-review (a second AI pass)
+
+After the fixes, a different vendor's AI coding tool (Codex CLI, read-only) reviewed the whole repository again. It found issues the first fixed version missed; all were addressed.
+
+| Finding | What it said | Change |
+|---|---|---|
+| A-01 | The 3-per-phone limit was "count, then insert" in two steps, so simultaneous requests could exceed it | One DB function locks per phone, then checks and inserts |
+| A-02 | A failed count query was treated as 0 and let through | Errors stop with 500 (the count now lives inside the DB function, so it cannot fail separately) |
+| A-03 | Impossible dates such as 2027-02-30 passed validation | Round-trip date check, tests added |
+| A-04–A-07 | Today's past slots, type coercion, ignored query errors, price changing between read and insert | All fixed |
+| A-08 | `after/`'s 0001 still disabled RLS | 0001 now enables it at once; 0002 also enables it first |
+| A-09–A-12 | Cancel result not checked, page number and ordering, buttons stuck after network errors, no logout | All fixed |
+| D-01 | The key-leak check grepped for a string other than the value used in the build (`x`) | README now builds with unique fake keys and greps for those values |
+| D-02–D-07 | Report wording went beyond what was checked (permission scope, demo environment, reproduction steps, test scope, package scope) | Report text narrowed to what was actually verified |

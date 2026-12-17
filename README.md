@@ -13,7 +13,7 @@ client-side pricing, overbooking under concurrency, and more.
 |---|---|
 | [`report/`](report) | **The deliverable**: launch readiness report — [English (md)](report/launch-readiness-report.en.md) · [PDF](report/launch-readiness-report.en.pdf) / [한국어 (md)](report/launch-readiness-report.ko.md) · [PDF](report/launch-readiness-report.ko.pdf) |
 | [`before/`](before) | The app as an AI tool produced it. Looks finished, is not safe to launch |
-| [`after/`](after) | The same app with every finding fixed: server-only keys, RLS, Supabase Auth admin, server-side pricing and validation, DB-level capacity lock |
+| [`after/`](after) | The same app with all 11 findings fixed in code: server-only keys, RLS, Supabase Auth admin, booking accepted by one DB function (price, per-phone limit and capacity checked under locks), server-side validation. Migrations tested on local PostgreSQL, not on a live Supabase project |
 
 ## Findings at a glance
 
@@ -24,14 +24,16 @@ client-side pricing, overbooking under concurrency, and more.
 | F-03 | 🔴 Critical | RLS disabled: anyone can list names and phone numbers | `0002_launch_fixes.sql` |
 | F-04 | 🟠 High | Admin password hard-coded in client code (verified in build output) | Supabase Auth + `admins` table, checked on server |
 | F-05 | 🟠 High | Booking list/delete API without auth | Auth check, soft cancel |
-| F-06 | 🟠 High | Price computed by the browser | Recomputed on server from DB price |
+| F-06 | 🟠 High | Price computed by the browser | Computed in the DB from the class price |
 | F-07 | 🟡 Medium | Overbooking under concurrent requests | Trigger with row lock |
 | F-08 | 🟡 Medium | No input validation, dates stored as text | Server validation + DB types and constraints |
 | F-09 | 🟡 Medium | Raw DB errors shown to users | Generic messages, server logs |
-| F-11 | 🟡 Medium | No abuse protection on the public form | 3 bookings per phone per day |
+| F-11 | 🟡 Medium | No abuse protection on the public form | 3 bookings per phone per day, enforced under a DB lock |
 | F-10 | ⚪ Low | Admin list loads everything | Paging + indexes |
 
 Plus an operations checklist (spend caps, backups, alerts) that lives outside the code.
+
+After the fixes, the repository was cross-reviewed by a second AI tool (Codex CLI). It caught a race in the per-phone limit, impossible dates passing validation, and a leak check that searched for the wrong string; those are fixed too. See the report appendix.
 
 ## Verify it yourself
 
@@ -43,13 +45,26 @@ grep -rl "admin1234" .next/static             # → found in app/admin/page-*.js
 
 # 2) The fix: tests, type check and build in after/
 cd ../after && npm install
-npm test                                      # 9 passing
+npm test        # 21 passing: 13 unit tests (validation) + 8 DB tests (migrations on local PostgreSQL via PGlite)
 npx tsc --noEmit
-NEXT_PUBLIC_SUPABASE_URL=https://example.supabase.co NEXT_PUBLIC_SUPABASE_ANON_KEY=x SUPABASE_SERVICE_ROLE_KEY=x npx next build
-grep -rl "service-role\|admin1234" .next/static || echo "clean"
+rm -rf .next
+NEXT_PUBLIC_SUPABASE_URL=https://example.supabase.co \
+NEXT_PUBLIC_SUPABASE_ANON_KEY=DEMO-ANON-public-key-1111 \
+SUPABASE_SERVICE_ROLE_KEY=DEMO-SECRET-server-only-9f3c \
+npx next build
+
+# 3) The leak check: search the browser bundle for the exact values used in the build
+grep -rqF "DEMO-ANON-public-key-1111" .next/static && echo "anon key found (expected: it is public)"
+grep -rqF "DEMO-SECRET-server-only-9f3c" .next/static; case $? in
+  0) echo "LEAK: service role key is in the browser bundle" ;;
+  1) echo "clean: service role key not in the browser bundle" ;;
+  *) echo "grep failed: check the path" ;;
+esac
 ```
 
-Rebuild the report PDFs with `npm install && npm run report:pdf` (needs Edge or Chrome).
+The DB tests do not reproduce truly simultaneous requests (single local connection); concurrency relies on the locks in the SQL.
+
+Rebuild the report PDFs from the repository root: `npm install`, then `npm run report:pdf` (needs Edge or Chrome).
 
 ## Work with me
 
@@ -72,6 +87,6 @@ AI 코딩 도구로 만든 앱(Next.js + Supabase)을 **출시 전에 진단한 
 |---|---|
 | [`report/`](report) | **납품물 견본**: 출시 전 진단 리포트 — [한국어(md)](report/launch-readiness-report.ko.md) · [PDF](report/launch-readiness-report.ko.pdf) |
 | [`before/`](before) | AI가 만든 그대로의 앱. 다 된 것처럼 보이지만 출시하면 안 되는 상태 |
-| [`after/`](after) | 리포트의 모든 항목을 고친 버전 |
+| [`after/`](after) | 리포트의 11개 항목을 코드에서 고친 버전. 마이그레이션은 로컬 PostgreSQL(PGlite)에서 테스트했고 실제 Supabase 프로젝트에는 적용해 보지 않았습니다. 수정 후 다른 AI(Codex)로 교차 검토해 나온 문제도 반영했습니다 |
 
 크몽 기본 패키지는 이 리포트를 고객님 앱에 대해 만들어 드리는 것입니다(수정은 별도). 표준·프리미엄 패키지는 수정까지 포함합니다.
