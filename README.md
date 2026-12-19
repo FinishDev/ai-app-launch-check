@@ -72,7 +72,7 @@ I'm a backend developer (6 years, Java/Spring) who reviews and finishes AI-built
 The Basic package is exactly this report for your app; fixes are available as the next step.
 
 - Kmong (Korean): coming soon
-- Fiverr (English): coming soon
+- Fiverr (English): [Fix and launch your vibe coded app](https://www.fiverr.com/finishdev/fix-and-launch-your-vibe-coded-app-built-with-lovable-bolt-or-cursor)
 
 ---
 
