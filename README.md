@@ -71,7 +71,7 @@ Rebuild the report PDFs from the repository root: `npm install`, then `npm run r
 I'm a backend developer (6 years, Java/Spring) who reviews and finishes AI-built apps.
 The Basic package is exactly this report for your app; fixes are available as the next step.
 
-- Kmong (Korean): coming soon
+- Kmong (Korean): [AI로 만든 앱 출시 전 점검과 배포 및 오류 수정](https://kmong.com/gig/946975)
 - Fiverr (English): [Fix and launch your vibe coded app](https://www.fiverr.com/finishdev/fix-and-launch-your-vibe-coded-app-built-with-lovable-bolt-or-cursor)
 
 ---
